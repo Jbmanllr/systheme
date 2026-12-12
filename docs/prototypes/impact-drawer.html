@@ -1448,6 +1448,19 @@ code {
     gap: 1px;
   }
 }
+
+.tools:has(#resetCaption:not([hidden])) > :is(.operation, .rangebox, .divider, .criteria) {
+  display: none;
+}
+#resetCaption {
+  margin-right: auto;
+  line-height: 1.5;
+}
+#follow {
+  white-space: normal;
+  text-align: left;
+  line-height: 1.4;
+}
     </style>
   </head>
   <body>
@@ -1476,6 +1489,7 @@ code {
       <button id="redo" aria-label="Redo" title="Redo"><i data-icon="redo"></i></button>
     </header>
     <section class="tools" aria-label="Edit shared shape">
+      <strong id="resetCaption" hidden></strong>
       <label class="operation"
         ><i data-icon="radius"></i
         ><select id="op" aria-label="Rule action">
@@ -1792,7 +1806,12 @@ let selected = 'orbit',
   showState = 'rest',
   matchesOnly = false,
   inspecting = false
-let stagedResets = new Set()
+const stagedResets = new Set()
+let resetting = false
+const regionName = (region) => (region === 'panel' ? 'User panel' : 'Sidebar')
+function resetSummary() {
+  return [...stagedResets].map(regionName).join(' and ')
+}
 let swapped = false,
   dialogOpen = false,
   menuOpen = false,
@@ -1859,6 +1878,7 @@ function save(next, msg) {
   stopPreview()
 }
 function stopPreview() {
+  resetting = false
   stagedResets.clear()
   preview = false
   proposal = null
@@ -1908,6 +1928,7 @@ function sample(t, from, to, match) {
   const start = observed ? readCorner(reference.nodes[t.id]) : predict(t, from)
   const narrower =
     match &&
+    !resetting &&
     to.rule &&
     (preview || (previous && activeCriteria)) &&
     to.rule !== (preview ? proposal.rules[0] : activeCriteria)
@@ -1970,8 +1991,13 @@ function draw() {
   const to = baseline === currentData ? from : targets.map((t) => resolve(t, currentData))
   paint(reference, from)
   paint(screen, to)
-  const rule = preview ? proposal.rules[0] : previous ? activeCriteria : null
-  results = targets.map((t, i) => sample(t, from[i], to[i], !rule || fits(t, rule)))
+  const rule = preview && !resetting ? proposal.rules[0] : previous ? activeCriteria : null
+  results = targets.map((t, i) => {
+    const included = stagedResets.has(from[i].exception) || (!resetting && (!rule || fits(t, rule)))
+    return sample(t, from[i], to[i], included)
+  })
+  $('resetCaption').hidden = !resetting
+  $('resetCaption').textContent = resetting ? 'Reset radius · ' + resetSummary() : ''
   publish(
     $('modes'),
     results
@@ -1979,7 +2005,7 @@ function draw() {
       .map((r) => '--example-' + r.t.id + ':' + r.value + 'px;--base-' + r.t.id + ':' + r.to.v + 'px')
       .join(';'),
   )
-  $('apply').textContent = preview ? 'Confirm' : `Preview ${radius} px`
+  $('apply').textContent = resetting ? 'Confirm reset' : preview ? 'Confirm' : `Preview ${radius} px`
   $('discard').hidden = !preview
   $('undo').disabled = !preview && !past.length
   $('redo').disabled = preview || !future.length
@@ -2016,6 +2042,7 @@ function draw() {
   inspect()
 }
 function renderList(rule) {
+  const scoped = resetting || !!rule
   let counts = { change: 0, same: 0, held: 0, unknown: 0 },
     total = 0
   results.forEach((r, i) => {
@@ -2024,7 +2051,7 @@ function renderList(rule) {
       total++
     }
     const row = rows[i]
-    row.hidden = !!(matchesOnly && !r.match && rule)
+    row.hidden = !!(matchesOnly && !r.match && scoped)
     row.dataset.kind = r.kind
     row.setAttribute('aria-pressed', r.t.id === selected)
     labels[i].verdict.textContent = r.reason
@@ -2034,10 +2061,10 @@ function renderList(rule) {
         (r.changed && r.match ? px(r.start).replace(' px', '') + ' → ' : '') +
         px(r.value)
   })
-  $('total').textContent = rule ? `${total} of ${targets.length} match` : `${targets.length} known targets`
-  $('filter').hidden = !rule
+  $('total').textContent = scoped ? `${total} of ${targets.length} match` : `${targets.length} known targets`
+  $('filter').hidden = !scoped
   $('filter').textContent = matchesOnly ? 'Show all' : 'Matches only'
-  $('counts').innerHTML = rule
+  $('counts').innerHTML = scoped
     ? ['change', 'same', 'held', 'unknown']
         .map(
           (k, i) =>
@@ -2046,7 +2073,11 @@ function renderList(rule) {
         .join('')
     : '<span>Includes closed surfaces and offscreen actions.</span>'
   $('future').innerHTML =
-    (rule ? 'Future ' + describe(rule) + ' follow this choice unless a local rule wins. ' : '') +
+    (resetting
+      ? 'Future actions in ' + resetSummary() + ' will inherit the next applicable radius. '
+      : rule
+        ? 'Future ' + describe(rule) + ' follow this choice unless a local rule wins. '
+        : '') +
     'Only known targets are listed. We compare top-left CSS radii. Check the visible edge in context. ~ means an example.'
 }
 function explanation(r) {
@@ -2180,12 +2211,20 @@ function inspect() {
   $('states').hidden = false
   showExamples(t)
   const requested =
-    r.match && (preview || (previous && activeCriteria)) ? (preview ? radius : activeCriteria.radius) : null
+    r.match && !resetting && (preview || (previous && activeCriteria)) && !stagedResets.has(r.from?.exception)
+      ? preview
+        ? radius
+        : activeCriteria.radius
+      : null
   $('why').innerHTML =
     `<div class="line evidence"><b>${t.unknown ? 'Unknown result' : (requested === null ? r.to.origin : requested + ' px requested') + ' ' + icon('arrow', 13) + ' ' + px(r.value) + (closed ? ' estimated' : '')}</b><div class="push"></div><span>${t.variant}</span></div>${explanation(r)}`
   $('why').hidden = expanded
   $('follow').hidden = expanded || !r.to?.exception || (preview && (!r.match || operation !== 'set'))
-  if (!$('follow').hidden) $('follow').textContent = 'Reset ' + r.to.origin + ' radius to inherited'
+  if (!$('follow').hidden) {
+    const next = resolve(t, { ...(preview ? proposal : saved), [r.to.exception]: false })
+    const source = next.rule ? 'shared rule' : next.origin
+    $('follow').textContent = 'Reset ' + r.to.origin + ' → ' + source + ' · ' + px(next.v)
+  }
   lens.hidden = !inspecting || !r.observed || (dialogOpen && !t.surface)
   if (!lens.hidden) {
     lens.innerHTML = `<div class="zoom" style="--z:${Math.min(42, r.value * 3)}px"></div><div><b>${t.name} · ${px(r.value)}</b><div>${r.override ? r.reason : t.inset ? 'Inset −4 px' : t.joined ? 'Shared edge' : r.to.origin} · ${r.value > 14 ? 'Corner diagram' : 'CSS at 3×'}</div></div><button data-do="hide" aria-label="Hide inspection">${icon('x', 15)}</button>`
@@ -2268,7 +2307,7 @@ function resetTrial() {
 }
 $('apply').onclick = () => {
   if (!preview) return setPreview()
-  activeCriteria = proposal.rules[0]
+  activeCriteria = resetting ? null : proposal.rules[0]
   save(proposal, '<b>Confirmed.</b> Use Undo to restore the previous choices in both views.')
 }
 function cancel() {
@@ -2301,16 +2340,23 @@ $('restart').onclick = resetTrial
 $('follow').onclick = () => {
   const rule = results.find((r) => r.t.id === selected).to.exception
   if (!rule) return
-  const next = { ...saved, [rule]: false }
-  if (preview) {
-    stagedResets.add(rule)
-    stageRule()
-    feedback = 'Previewing the inherited radius. Cancel restores the local rule too.'
-    draw()
-  } else {
-    activeCriteria = null
-    save(next, 'Inherited radius restored. Other settings are unchanged.')
+  if (!preview) {
+    resetting = true
+    preview = true
+    previous = null
+    proposal = { ...saved }
   }
+  inspecting = false
+  stagedResets.add(rule)
+  proposal[rule] = false
+  const affected = available.filter((t) => stagedResets.has(resolve(t, saved).exception))
+  feedback =
+    'Previewing reset of <b>' +
+    resetSummary() +
+    '</b> for ' +
+    affected.map((t) => t.name).join(' and ') +
+    '. Cancel keeps the original rules.'
+  draw()
 }
 $('op').onchange = (e) => setOperation(e.target.value)
 for (const field of ['family', 'variant', 'region'])
